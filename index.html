@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Chai Kemistri</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link href="https://fonts.googleapis.com/css2?family=Poppins&display=swap" rel="stylesheet">
+  <style>
+    body { margin:0; font-family:Poppins; background:#F5E6C8; overflow-x:hidden; }
+    header { text-align:center; background:#5C4033; color:white; padding:12px; }
+    header img { width:70px; border-radius:50%; }
+    .cart-btn { position:fixed; top:12px; right:12px; background:#2E8B8B; color:white; padding:8px 14px; border-radius:25px; font-weight:bold; cursor:pointer; }
+    .categories { display:flex; overflow:auto; padding:10px; gap:8px; }
+    .cat-btn { background:white; padding:6px 12px; border-radius:20px; cursor:pointer; font-size:13px; }
+    .cat-btn.active { background:#5C4033; color:white; }
+    .menu { padding:10px; }
+    .item { display:flex; justify-content:space-between; align-items:center; background:white; padding:12px; margin:6px 0; border-radius:10px; box-shadow:0 2px 6px rgba(0,0,0,0.08); }
+    .add-btn { background:#D4A373; border:none; padding:6px 12px; border-radius:8px; cursor:pointer; }
+    .cart-popup { position:fixed; bottom:-100%; left:0; width:100%; background:white; border-radius:20px 20px 0 0; padding:15px; transition:0.4s; }
+    .cart-popup.active { bottom:0; }
+    .cart-item { display:flex; align-items:center; margin:10px 0; }
+    .cart-line { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .cart-text { font-size:14px; }
+    .cart-controls { display:flex; align-items:center; gap:5px; }
+    .cart-controls button { padding:4px 8px; border:none; background:#ddd; border-radius:5px; cursor:pointer; }
+    .place-btn { width:100%; padding:12px; margin-top:10px; background:#2E8B8B; color:white; border:none; border-radius:10px; }
+    .toast { position:fixed; bottom:80px; left:50%; transform:translateX(-50%); background:#333; color:white; padding:8px 15px; border-radius:20px; display:none; }
+    .popup-overlay { position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.6); display:flex; justify-content:center; align-items:center; z-index:999; }
+    .popup-box { background:white; padding:20px; border-radius:15px; width:90%; max-width:350px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <img src="logo.png">
+  <h3>Chai Kemistri</h3>
+</header>
+
+<!-- 🔥 TABLE DISPLAY -->
+<h4 style="text-align:center;">Table: <span id="tableNo"></span></h4>
+
+<div class="cart-btn" onclick="openCart()">🛒 (<span id="cartCount">0</span>)</div>
+
+<div class="categories"></div>
+<div class="menu" id="menu"></div>
+
+<div id="cartPopup" class="cart-popup">
+  <h3>Your Cart</h3>
+  <div id="cartItems"></div>
+  <p><b>Total: ₹<span id="total">0</span></b></p>
+  <button class="place-btn" onclick="placeOrder()">Place Order</button>
+</div>
+
+<div id="toast" class="toast">Item added</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-app.js";
+import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebasejs/12.10.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDOb5A4AomHgJTS2HZdyd_w8fgWU87ciNU",
+  authDomain: "chaiordering.firebaseapp.com",
+  databaseURL: "https://chaiordering-default-rtdb.firebaseio.com",
+  projectId: "chaiordering",
+  storageBucket: "chaiordering.firebasestorage.app",
+  messagingSenderId: "785518509461",
+  appId: "1:785518509461:web:b428d69a0819161fc10a9c"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+
+// 🔥 AUTO TABLE DETECT
+const params = new URLSearchParams(window.location.search);
+const table = params.get("table");
+
+if (!table) {
+  alert("Please scan QR from table");
+}
+document.getElementById("tableNo").innerText = table;
+
+const menuRef = ref(db, 'menu');
+const categoriesRef = ref(db, 'categories');
+
+let items = [], cart = [], total = 0;
+
+// Load categories
+onValue(categoriesRef, snap=>{
+  let d=snap.val(), div=document.querySelector(".categories");
+  div.innerHTML=`<div class="cat-btn active" onclick="filterMenu('all',this)">All</div>`;
+  if(d) Object.values(d).forEach(c=>{
+    let el=document.createElement("div");
+    el.className="cat-btn"; el.textContent=c.name;
+    el.onclick=()=>filterMenu(c.name,el);
+    div.appendChild(el);
+  });
+});
+
+// Load menu
+onValue(menuRef, snap=>{
+  let d=snap.val(); items=[];
+  if(d) Object.values(d).forEach(i=>items.push(i));
+  loadMenu();
+});
+
+function loadMenu(f="all"){
+  let m=document.getElementById("menu"); m.innerHTML="";
+  items.filter(i=>f==="all"||i.category===f).forEach(i=>{
+    m.innerHTML+=`
+      <div class="item">
+        <div>${i.name} - ₹${i.price}</div>
+        <button class="add-btn" onclick="addItem('${i.name}',${i.price})">Add</button>
+      </div>`;
+  });
+}
+
+window.filterMenu=(c,e)=>{
+  document.querySelectorAll(".cat-btn").forEach(b=>b.classList.remove("active"));
+  e.classList.add("active"); loadMenu(c);
+};
+
+// Cart
+window.addItem=(n,p)=>{ cart.push({name:n,price:p}); total+=p; updateCart(); showToast(); };
+
+function updateCart(){
+  let g={}, html="", count=0;
+  cart.forEach(i=>g[i.name]?g[i.name].qty++:g[i.name]={price:i.price,qty:1});
+  for(let n in g){
+    let i=g[n]; count+=i.qty;
+    html+=`<div class="cart-item">
+      <div class="cart-line">
+        <span>${n} - ₹${i.price*i.qty}</span>
+        <button onclick="decreaseItem('${n}')">-</button>
+        <b>${i.qty}</b>
+        <button onclick="increaseItem('${n}',${i.price})">+</button>
+      </div>
+    </div>`;
+  }
+  document.getElementById("cartItems").innerHTML=html;
+  document.getElementById("total").innerText=total;
+  document.getElementById("cartCount").innerText=count;
+}
+
+window.increaseItem=(n,p)=>{cart.push({name:n,price:p}); total+=p; updateCart();}
+window.decreaseItem=n=>{for(let i=0;i<cart.length;i++){if(cart[i].name===n){total-=cart[i].price;cart.splice(i,1);break}}updateCart();}
+window.openCart=()=>document.getElementById("cartPopup").classList.add("active");
+function showToast(){let t=document.getElementById("toast");t.style.display="block";setTimeout(()=>t.style.display="none",1200);}
+
+// 🔥 PLACE ORDER WITH TABLE
+window.placeOrder=()=>{
+  if(cart.length===0){ alert("Add items first!"); return; }
+
+  const popup=document.createElement("div");
+  popup.className="popup-overlay";
+  popup.innerHTML=`
+    <div class="popup-box">
+      <h3>Complete Order</h3>
+      <input id="custName" placeholder="Enter your name" style="width:100%;padding:10px;margin-bottom:10px;">
+      <textarea id="custReq" placeholder="Special request"></textarea>
+      <button class="place-btn" onclick="confirmOrder()">Confirm</button>
+    </div>`;
+  document.body.appendChild(popup);
+};
+
+window.confirmOrder=()=>{
+  const name=document.getElementById("custName").value.trim();
+  const req=document.getElementById("custReq").value.trim();
+
+  if(name===""){ alert("Enter name"); return; }
+
+  const orderId=Math.floor(100000+Math.random()*900000);
+
+  set(ref(db,'orders/'+orderId),{
+    id:orderId,
+    table:table,   // 👈 MAIN FIX
+    name,
+    request:req,
+    cart,
+    total,
+    status:"Pending",
+    created_at:Date.now()
+  }).then(()=>{
+    document.body.innerHTML=`
+      <div style="text-align:center;margin-top:60px;">
+        <h2>Order Placed ✅</h2>
+        <h1>${orderId}</h1>
+        <p>Save this Order ID</p>
+      </div>`;
+  });
+};
+</script>
+
+</body>
+</html>
